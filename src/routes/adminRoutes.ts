@@ -15,9 +15,9 @@ import {
   getReportAuditLogs,
   getAdminUsers,
   getAdminStats
-} from '../controllers/adminController-sqlite';
+} from '../controllers/adminController';
 import { authMiddleware } from '../middleware/auth';
-import { adminMiddleware, superAdminOnly } from '../middleware/adminMiddleware';
+import { adminMiddleware, superAdminOnly, assignedReportsOnly, fieldAdminOnly } from '../middleware/adminMiddleware';
 
 const router = Router();
 
@@ -54,7 +54,8 @@ router.patch('/reports/:id/submit-approval', submitForApproval);
 // Audit logs
 router.get('/audit/reports/:id', getReportAuditLogs);
 
-// Legacy resolve endpoint (SuperAdmin only) - keeping for backward compatibility
-router.patch('/reports/:id/resolve', superAdminOnly, resolveReport);
+// Resolve endpoint (Field Admin or SuperAdmin can resolve)
+// Field Admin can only resolve assigned reports, SuperAdmin can resolve any report
+router.patch('/reports/:id/resolve', resolveReport);
 
 export default router;

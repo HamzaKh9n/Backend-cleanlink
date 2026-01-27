@@ -1,12 +1,11 @@
 import { Router } from 'express';
 import { 
   updateAIResult, 
-  getPendingAIReports 
-} from '../controllers/aiController-sqlite';
+  getPendingAIReports
+} from '../controllers/aiController';
 
 const router = Router();
 
-// SQLite endpoints
 router.post('/reports/:id/result', updateAIResult);
 router.get('/reports/pending', getPendingAIReports);
 
