@@ -17,6 +17,7 @@ import rewardRoutes from './routes/rewardRoutes';
 import aiRoutes from './routes/aiRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import mapRoutes from './routes/mapRoutes';
+import teamServiceRoutes from './routes/teamServiceRoutes';
 
 import './utils/queue';
 import db from './config/sqlite'
@@ -42,6 +43,7 @@ app.use('/api/v1/rewards', rewardRoutes);
 app.use('/internal/ai', aiRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/map', mapRoutes);
+app.use('/api/v1/teams', teamServiceRoutes);
 
 // Base API index to prevent "Cannot GET /api/v1"
 app.get('/api/v1', (req, res) => {
@@ -56,7 +58,8 @@ app.get('/api/v1', (req, res) => {
       '/api/v1/admin',
       '/api/v1/rewards',
       '/api/v1/notifications',
-      '/api/v1/map'
+      '/api/v1/map',
+      '/api/v1/teams'
     ],
     docs: 'Refer to README or swagger docs (if enabled)'
   });
@@ -67,19 +70,21 @@ app.get('/health', async (req, res) => {
   try {
     // Test SQLite connection
     db.prepare('SELECT 1').get();
-    
+
     // Test Redis connection
-    await redis.ping();
-    
-    res.json({ 
-      status: 'ok', 
+    if (redis.enabled) {
+      await redis.ping();
+    }
+
+    res.json({
+      status: 'ok',
       service: 'cleanlink-api',
       database: 'connected (SQLite)',
-      redis: 'connected'
+      redis: redis.enabled ? 'connected' : 'disabled'
     });
   } catch (error) {
-    res.status(503).json({ 
-      status: 'error', 
+    res.status(503).json({
+      status: 'error',
       service: 'cleanlink-api',
       error: 'Service unavailable'
     });
@@ -91,7 +96,7 @@ app.get('/sqlite-reports', (req, res) => {
   try {
     const stmt = db.prepare('SELECT id, title, upvotes, downvotes FROM reports LIMIT 10')
     const reports = stmt.all()
-    
+
     res.json({
       data: reports,
       count: reports.length,
@@ -137,11 +142,11 @@ app.get('/sqlite-reports/:id', (req, res) => {
     const { id } = req.params
     const stmt = db.prepare('SELECT * FROM reports WHERE id = ?')
     const report: any = stmt.get(id)
-    
+
     if (!report) {
       return res.status(404).json({ error: 'Report not found' })
     }
-    
+
     res.json(report)
   } catch (error: any) {
     res.status(500).json({ error: error.message })
@@ -151,6 +156,13 @@ app.get('/sqlite-reports/:id', (req, res) => {
 // Debug routes
 app.get('/debug/queue-status', async (req, res) => {
   try {
+    if (!redis.enabled) {
+      return res.json({
+        queue_system: 'disabled',
+        pending_jobs: 0,
+        redis_connected: false,
+      });
+    }
     const queueLength = await redis.llen('ai_processing_queue');
     res.json({
       queue_system: 'active',
@@ -171,7 +183,7 @@ app.post('/debug/trigger-ai/:reportId', async (req, res) => {
   try {
     const { processReportWithAI } = await import('./workers/aiWorker');
     await processReportWithAI(req.params.reportId);
-    res.json({ 
+    res.json({
       message: 'AI processing triggered manually',
       report_id: req.params.reportId
     });
@@ -188,7 +200,7 @@ app.post('/debug/add-to-queue/:reportId', async (req, res) => {
   try {
     const { enqueueAIAnalysis } = await import('./utils/queue');
     await enqueueAIAnalysis(req.params.reportId);
-    res.json({ 
+    res.json({
       message: 'Report added to AI queue manually',
       report_id: req.params.reportId
     });
@@ -202,5 +214,5 @@ app.post('/debug/add-to-queue/:reportId', async (req, res) => {
 
 // Start server
 app.listen(PORT, () => {
-  // Server started
+  console.log(`🚀 API listening on http://localhost:${PORT}`);
 });

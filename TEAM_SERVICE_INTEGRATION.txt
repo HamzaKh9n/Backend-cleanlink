@@ -1,0 +1,379 @@
+TEAM SERVICE INTEGRATION - CLEANLINK BACKEND + DJANGO + FRONTEND
+================================================================
+
+High-level architecture
+-----------------------
+
+- Frontend (React, `frontend-by-zetio`)
+  - Only talks to the Node backend (Cleanlink API).
+  - Never calls Django directly.
+
+- Node backend (`Backend-cleanlink`)
+  - Main public API for the frontend.
+  - Has a dedicated "Team Service" gateway that proxies requests to Django.
+
+- Django backend (`teamService/backend`)
+  - Owns the team/members/report/area logic.
+  - Exposes REST endpoints under `/api/...`.
+  - Node calls Django; frontend does not.
+
+
+1. Django: core team service behavior
+-------------------------------------
+
+Relevant files:
+- `teamService/backend/api/views.py`
+- `teamService/backend/api/urls.py`
+- `teamService/backend/teams/models.py`
+
+Models (in `teams/models.py`):
+- `Members`: user-like object with `username` (unique).
+- `Team`:
+  - `id` (UUID primary key)
+  - `name`
+  - `leader` (FK to `Members`)
+  - `members` (ManyToMany `Members`, related name `team`)
+- `Report`:
+  - FK to `Team` and `Members`
+  - `latitude`, `longitude`
+- `Area`:
+  - FK to `Team`
+  - `boundary` (JSON list of `{lat, lng}` points)
+
+Key Django endpoints (in `api/urls.py` and `api/views.py`):
+- `GET /api/teams/` → `getTeams`
+  - Returns all `Team` objects via `TeamSerializer`.
+
+- `POST /api/createTeam/` → `createTeam`
+  - Body: `{ "name": string, "leader": string-username }`
+  - If `Team` with that name exists, returns 400.
+  - `Members.get_or_create(username=leader)` for the leader.
+  - Creates `Team` with that leader, adds leader to `members`.
+  - Returns `{"team_id": "<uuid>"}` and status 201.
+
+- `POST /api/deleteTeam/` → `deleteTeam`
+  - Body: `{ "team_id": "<uuid>" }`
+  - Deletes that team if it exists; else 404.
+
+- `POST /api/addMember/` → `addMember`
+  - Body: `{ "team_id": "<uuid>", "username": ["u1", "u2", ...] }`
+  - For each username:
+    - `Members.get_or_create(username=i)`
+    - If `user.team.exists()` (user is already in a team), returns 400.
+    - Otherwise, adds to `team.members`.
+
+- `POST /api/deleteMember/` → `deleteMember`
+  - Body: `{ "username": "user" }`
+  - Deletes that member (and removes from teams via FK/M2M behavior).
+
+- `POST /api/triggerReport/` → `triggerReport`
+  - Body: `{ "reporter": "username", "latitude": float, "longitude": float }`
+  - Finds `Members` by username; takes the first team from `member.team`.
+  - Creates a `Report` row for that team.
+  - If the team already has an `Area`:
+    - Builds a polygon from `area.boundary`.
+    - Uses `point_in_polygon` to check if the new point is inside.
+      - Inside: returns `report_added: true`, `area_expanded: false`, same `boundary`.
+      - Outside:
+        - Recomputes convex hull including old boundary points + new point.
+        - Saves updated `boundary` and returns `area_expanded: true` and new `boundary`.
+  - If the team has no `Area` yet:
+    - Calls `create_area_for_team(team)`:
+      - Uses all `Report` rows for that team.
+      - Filters points with `validate_points` (haversine distance <= max_dist).
+      - Requires:
+        - At least 10 reports; and
+        - At least 3 valid points; and
+        - Hull of size >= 3.
+      - Creates an `Area` with `boundary` as a list of `{lat, lng}`.
+    - Returns either:
+      - `report_added: true, area_created: true, boundary: [...]` OR
+      - `report_added: true, area_created: false` (not enough points/reports).
+
+
+2. Node backend: Team Service gateway
+-------------------------------------
+
+Relevant files:
+- `Backend-cleanlink/src/index.ts`
+- `Backend-cleanlink/src/services/teamServiceClient.ts`
+- `Backend-cleanlink/src/controllers/teamServiceController.ts`
+- `Backend-cleanlink/src/routes/teamServiceRoutes.ts`
+- `.env` / `.env.example` in `Backend-cleanlink`
+
+Environment:
+- In `.env` (or `.env.example`):
+  - `TEAM_SERVICE_BASE_URL=http://localhost:8000/api`
+    - This is where Django is running (via `python manage.py runserver 8000`).
+
+Node "team service" HTTP client:
+- File: `src/services/teamServiceClient.ts`
+- Creates an Axios instance:
+  - `baseURL = TEAM_SERVICE_BASE_URL` (without trailing `/`)
+  - Timeout: 15 seconds
+- This client is used ONLY to talk to Django (never by the frontend).
+
+Node Team Service controller:
+- File: `src/controllers/teamServiceController.ts`
+
+Functions:
+- `listTeams(req, res)`
+  - Calls Django: `GET /teams/`
+  - Returns 200 with raw Django response.
+
+- `createTeam(req, res)`
+  - Expects body: `{ name, leader }`
+  - Forwards to Django: `POST /createTeam/` with same body.
+  - Returns Django’s status (usually 201) + data (`{ team_id }`).
+
+- `deleteTeam(req, res)`
+  - Path param: `:teamId`
+  - Forwards to Django: `POST /deleteTeam/` with `{ team_id: teamId }`.
+
+- `addMembers(req, res)`
+  - Path param: `:teamId`
+  - Body can be `{ usernames: [...] }` or `{ username: [...] }`.
+  - Coerces to a list and forwards to Django: `POST /addMember/` with:
+    - `{ team_id: teamId, username: usernames[] }`
+
+- `deleteMember(req, res)`
+  - Path param: `:username`
+  - Forwards to Django: `POST /deleteMember/` with `{ username }`.
+
+- `triggerReport(req, res)`
+  - Body: `{ reporter, latitude, longitude }`
+  - Forwards to Django: `POST /triggerReport/` with same body.
+  - Returns whatever Django sends back, including `boundary` when area exists/created.
+
+Error handling:
+- Each controller wraps the Django call in `try/catch`:
+  - On error, status is `error.response.status` or `502`.
+  - Response JSON shape:
+    - `{ error: { code: "TEAM_SERVICE_ERROR", message: "...", details: ... } }`
+
+Team Service routes:
+- File: `src/routes/teamServiceRoutes.ts`
+
+Express routes (Node public API):
+- `GET /api/v1/teams` → `listTeams`
+- `POST /api/v1/teams` → `createTeam`
+- `DELETE /api/v1/teams/:teamId` → `deleteTeam`
+- `POST /api/v1/teams/:teamId/members` → `addMembers`
+- `DELETE /api/v1/teams/members/:username` → `deleteMember`
+- `POST /api/v1/teams/reports` → `triggerReport`
+
+Registration in main app:
+- File: `src/index.ts`
+  - `app.use('/api/v1/teams', teamServiceRoutes);`
+
+NOTE: Other routes like `/api/v1/reports`, `/api/v1/users`, etc. are the original
+Cleanlink SQLite-based API. Right now, your "team service" integration only touches
+the `/api/v1/teams` tree; if other routes look broken, that is separate from the
+team service gateway and can be debugged independently later.
+
+
+3. Frontend: Team Service UI and map
+------------------------------------
+
+Relevant files:
+- `frontend-by-zetio/src/lib/teamServiceApi.ts`
+- `frontend-by-zetio/src/pages/TeamsService.tsx`
+- `frontend-by-zetio/src/App.tsx`
+- `frontend-by-zetio/.env`
+
+Environment:
+- `frontend-by-zetio/.env`:
+  - `VITE_NODE_API_BASE_URL="http://localhost:3000"`
+    - This is the base URL for the Node backend.
+    - Frontend never uses Django URLs directly.
+
+Frontend team service API wrapper:
+- File: `src/lib/teamServiceApi.ts`
+
+Types:
+- `TeamServiceTeam`:
+  - `id` (UUID string)
+  - `name`
+  - `leader` (UUID string of leader member)
+  - `members` (array of UUID strings)
+
+- `BoundaryPoint`:
+  - `{ lat: number; lng: number }`
+
+Base URL logic:
+- `NODE_BASE = import.meta.env.VITE_NODE_API_BASE_URL || 'http://localhost:3000'`
+- `TEAMS_BASE = NODE_BASE + '/api/v1/teams'`
+
+Helper `http<T>(path, init?)`:
+- Calls `fetch(TEAMS_BASE + path)` with JSON headers.
+- Parses JSON body.
+- If response is not OK, throws an `Error` with message from
+  `data.error.message` or `Request failed (status)`.
+
+Functions (`teamServiceApi`):
+- `listTeams()`
+  - `GET ""` → `GET /api/v1/teams` on Node.
+
+- `createTeam({ name, leader })`
+  - `POST ""` → `POST /api/v1/teams` on Node.
+  - Expects `{ team_id }` from Node/Django.
+
+- `deleteTeam(teamId)`
+  - `DELETE "/:teamId"` → `DELETE /api/v1/teams/:teamId`.
+
+- `addMembers(teamId, usernames)`
+  - `POST "/:teamId/members"` → `POST /api/v1/teams/:teamId/members`.
+  - Body: `{ usernames: [...] }`.
+
+- `deleteMember(username)`
+  - `DELETE "/members/:username"` → `DELETE /api/v1/teams/members/:username`.
+
+- `triggerReport({ reporter, latitude, longitude })`
+  - `POST "/reports"` → `POST /api/v1/teams/reports` on Node.
+  - Returns the same shape as Django:
+    - On existing/created area:
+      - `{"report_added": true, "area_created"?: bool, "area_expanded"?: bool, "boundary"?: [BoundaryPoint...] }`
+    - On not enough data:
+      - `{"report_added": true, "area_created": false}`
+
+
+4. Frontend page: `/teams`
+--------------------------
+
+File:
+- `frontend-by-zetio/src/pages/TeamsService.tsx`
+
+Route registration:
+- In `App.tsx`:
+  - `<Route path="/teams" element={<TeamsService />} />`
+
+UI sections:
+1. Create team
+   - Inputs:
+     - `teamName` (string)
+     - `leaderUsername` (string)
+   - Calls `teamServiceApi.createTeam({ name: teamName, leader: leaderUsername })`.
+   - On success:
+     - Clears inputs, refreshes team list.
+
+2. Delete team
+   - Input:
+     - `deleteTeamId` (UUID string)
+   - Calls `teamServiceApi.deleteTeam(deleteTeamId)`.
+   - On success:
+     - Clears field, refreshes team list.
+
+3. Add members
+   - Inputs:
+     - `addMembersTeamId` (UUID)
+     - `membersCsv` (comma-separated usernames)
+   - Splits and trims the CSV into `["user1", "user2", ...]`.
+   - Calls `teamServiceApi.addMembers(teamId, usernames[])`.
+
+4. Delete member
+   - Input:
+     - `deleteMemberUsername` (string)
+   - Calls `teamServiceApi.deleteMember(username)`.
+
+5. Teams list and details
+   - Shows a `<select>` listing teams by `name (id)`.
+   - When a team is selected, shows:
+     - `id`
+     - `leader` UUID
+     - `members` UUID list
+   - This is all data coming from Django via Node `GET /api/v1/teams`.
+
+6. Trigger report & map
+   - Inputs:
+     - `reporter` (username string)
+     - `latitude` (string → number)
+     - `longitude` (string → number)
+   - On "Submit report":
+     - Calls `teamServiceApi.triggerReport({ reporter, latitude, longitude })`.
+     - Stores:
+       - `lastReportPoint = { lat, lng }`.
+       - If `data.boundary` exists, sets `boundary` state to that array.
+
+   - Map:
+     - Uses React Leaflet:
+       - `<MapContainer>` with center:
+         - If `boundary` exists: first boundary point.
+         - Else if `lastReportPoint` exists: that point.
+         - Else: default fallback (Cairo-ish).
+       - `<TileLayer>` from OpenStreetMap.
+       - `<Polygon>` if `boundary` has >= 3 points:
+         - Converts each `{lat, lng}` to Leaflet `[lat, lng]`.
+       - `<Marker>` at `lastReportPoint` (if any) with popup "Last report".
+     - Bottom text: "Boundary points: N".
+
+
+5. Current limitations / "broken" parts
+---------------------------------------
+
+- The integration you care about (teams + polygon) is isolated to:
+  - Node: `/api/v1/teams/**` routes + the `TeamService*` files.
+  - Django: `/api/*` endpoints described above.
+  - Frontend: `/teams` page + `teamServiceApi`.
+
+- Other Node features (reports, rewards, AI queue, notifications, etc.) come
+  from the original Cleanlink backend and may depend on:
+  - SQLite data migrations being correct.
+  - Redis being available (for AI queue, rate limiting, etc.).
+  - Supabase / JWT auth being properly configured.
+
+- For your current task ("Team system + map"), you can ignore:
+  - `/api/v1/reports`, `/api/v1/users`, `/api/v1/admin`, `/internal/ai`, etc.
+  - Redis connection errors (queue is disabled by design if `REDIS_URL` is not set).
+
+
+6. Summary of request flow (step-by-step)
+-----------------------------------------
+
+Example: "Create a team" from the frontend.
+
+1) User opens `/teams` in the frontend.
+2) User fills "Team name" and "Leader username", clicks "Create".
+3) Frontend (`TeamsService.tsx`) calls:
+   - `teamServiceApi.createTeam({ name, leader })`
+4) `teamServiceApi` does:
+   - `POST http://localhost:3000/api/v1/teams`
+   - Body: `{ "name": "...", "leader": "..." }`
+5) Node (`teamServiceRoutes.ts`) routes this to `createTeam` controller.
+6) `createTeam` (Node) calls Django:
+   - `POST TEAM_SERVICE_BASE_URL + '/createTeam/'`
+   - Example: `POST http://localhost:8000/api/createTeam/`
+7) Django validates, creates `Members` and `Team`, returns:
+   - Status 201, body: `{ "team_id": "<uuid>" }`
+8) Node forwards that JSON back to the frontend.
+9) Frontend clears inputs and refreshes the team list by calling
+   `teamServiceApi.listTeams()`.
+
+Example: "Trigger report and draw area".
+
+1) User goes to `/teams` and uses the "Trigger report" section.
+2) They enter:
+   - `reporter` (a username)
+   - `latitude`, `longitude`
+3) Frontend calls:
+   - `teamServiceApi.triggerReport({ reporter, latitude, longitude })`
+   - → `POST http://localhost:3000/api/v1/teams/reports`
+4) Node's `triggerReport` controller:
+   - Calls Django: `POST http://localhost:8000/api/triggerReport/`
+   - Body: same `{ reporter, latitude, longitude }`.
+5) Django:
+   - Finds the member and their team.
+   - Creates a `Report`.
+   - If enough data exists:
+     - Creates/updates `Area` and computes convex hull boundary.
+   - Returns JSON with:
+     - `report_added: true`
+     - `area_created` / `area_expanded`
+     - Optional `boundary: [{lat, lng}, ...]`
+6) Node forwards this JSON to the frontend.
+7) Frontend:
+   - Sets `lastReportPoint` to the new point.
+   - If `boundary` is present, saves it.
+   - React Leaflet map re-renders:
+     - Shows polygon with the new boundary.
+     - Shows marker at the last report point.
+
