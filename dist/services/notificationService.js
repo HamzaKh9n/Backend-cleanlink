@@ -15,7 +15,6 @@ class NotificationService {
             'INSERT INTO notifications (id, user_id, type, title, message, data, created_at, is_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
             const result = stmt.run(id, userId, type, title, message, JSON.stringify(data || {}), new Date().toISOString(), 0 // SQLite boolean: 0 = false, 1 = true
             );
-            console.log(`📬 Notification created for user ${userId}: ${title}`);
             return { id, userId, type, title, message, data: data || {} };
         }
         catch (error) {

@@ -32,17 +32,19 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.processAIQueue = exports.enqueueAIAnalysis = void 0;
-const redis_1 = __importDefault(require("../config/redis"));
+const redis_1 = require("../config/redis");
 const enqueueAIAnalysis = async (reportId) => {
+    if (!(0, redis_1.isRedisEnabled)()) {
+        return;
+    }
+    const redis = (0, redis_1.getRedisClient)();
+    if (!redis) {
+        return;
+    }
     try {
-        await redis_1.default.lpush('ai_processing_queue', reportId);
-        console.log(`✅ Queued report ${reportId} for AI analysis`);
-        console.log(`📊 Queue length: ${await redis_1.default.llen('ai_processing_queue')}`);
+        await redis.lpush('ai_processing_queue', reportId);
     }
     catch (error) {
         console.error('❌ Failed to queue AI analysis:', error);
@@ -50,14 +52,18 @@ const enqueueAIAnalysis = async (reportId) => {
 };
 exports.enqueueAIAnalysis = enqueueAIAnalysis;
 const processAIQueue = async () => {
+    if (!(0, redis_1.isRedisEnabled)()) {
+        return;
+    }
+    const redis = (0, redis_1.getRedisClient)();
+    if (!redis) {
+        return;
+    }
     try {
-        const reportId = await redis_1.default.rpop('ai_processing_queue');
+        const reportId = await redis.rpop('ai_processing_queue');
         if (reportId) {
-            console.log(`🎯 Processing queued report: ${reportId}`);
             const { processReportWithAI } = await Promise.resolve().then(() => __importStar(require('../workers/aiWorker')));
             await processReportWithAI(reportId);
-        }
-        else {
         }
     }
     catch (error) {
@@ -65,6 +71,7 @@ const processAIQueue = async () => {
     }
 };
 exports.processAIQueue = processAIQueue;
-// Start queue processor
-console.log('🚀 AI Queue processor started');
-setInterval(exports.processAIQueue, 10000);
+// Start queue processor only when Redis is enabled.
+if ((0, redis_1.isRedisEnabled)()) {
+    setInterval(exports.processAIQueue, 10000);
+}

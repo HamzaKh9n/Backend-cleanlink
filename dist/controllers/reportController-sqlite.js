@@ -50,6 +50,22 @@ const getReports = async (req, res) => {
         params.push(parseInt(limit));
         const stmt = sqlite_1.default.prepare(sql);
         const reports = stmt.all(...params);
+        // Get user votes for all reports if authenticated
+        let userVotes = {};
+        if (req.userId) {
+            const reportIds = reports.map((r) => r.id);
+            if (reportIds.length > 0) {
+                const placeholders = reportIds.map(() => '?').join(',');
+                const userVoteStmt = sqlite_1.default.prepare(`
+          SELECT report_id, value FROM votes 
+          WHERE report_id IN (${placeholders}) AND user_id = ?
+        `);
+                const votes = userVoteStmt.all(...reportIds, req.userId);
+                votes.forEach((vote) => {
+                    userVotes[vote.report_id] = vote.value;
+                });
+            }
+        }
         // Mask coordinates for public feed
         const maskedReports = reports.map((report) => {
             const reportData = { ...report };
@@ -79,7 +95,8 @@ const getReports = async (req, res) => {
                 ...reportData,
                 aiScore, // Convert snake_case to camelCase for frontend
                 createdAt: reportData.created_at, // Convert snake_case to camelCase
-                description_preview: reportData.description.substring(0, 100) + (reportData.description.length > 100 ? '...' : '')
+                description_preview: reportData.description.substring(0, 100) + (reportData.description.length > 100 ? '...' : ''),
+                user_vote: userVotes[reportData.id] || 0
             };
             // Remove the snake_case versions from response
             delete result.ai_score;
@@ -115,11 +132,8 @@ const createReport = async (req, res) => {
         insertStmt.run(reportId, title.trim(), description.trim(), category, JSON.stringify(images || []), JSON.stringify(location || {}), location?.visibility || 'public', reporterId, reporterDisplay, 0, // community_score
         'pending' // status
         );
-        console.log('✅ Report created:', reportId);
-        console.log('📋 Calling enqueueAIAnalysis...');
         try {
             await (0, queue_1.enqueueAIAnalysis)(reportId);
-            console.log('🎯 AI queuing completed for report:', reportId);
         }
         catch (aiError) {
             console.error('❌ Failed to enqueue AI analysis:', aiError);
@@ -213,6 +227,13 @@ const getReport = async (req, res) => {
         // Get votes count
         const votesStmt = sqlite_1.default.prepare('SELECT COUNT(*) as count FROM votes WHERE report_id = ?');
         const votesCount = votesStmt.get(id);
+        // Get user's vote if authenticated
+        let userVote = 0;
+        if (req.userId) {
+            const userVoteStmt = sqlite_1.default.prepare('SELECT value FROM votes WHERE report_id = ? AND user_id = ?');
+            const userVoteResult = userVoteStmt.get(id, req.userId);
+            userVote = userVoteResult?.value || 0;
+        }
         // Parse JSON fields
         let aiScore = null;
         try {
@@ -232,6 +253,7 @@ const getReport = async (req, res) => {
             updatedAt: report.updated_at, // Convert snake_case to camelCase
             reporter,
             comments,
+            user_vote: userVote,
             _count: {
                 votes: votesCount.count
             }
@@ -240,6 +262,29 @@ const getReport = async (req, res) => {
         delete responseReport.ai_score;
         delete responseReport.created_at;
         delete responseReport.updated_at;
+        // If the report has been worked on by admins, expose the latest
+        // resolution photos/details so they can be shown in the public feed.
+        const resolutionStmt = sqlite_1.default.prepare(`
+      SELECT photos, completion_details, submitted_at
+      FROM report_progress
+      WHERE report_id = ?
+      ORDER BY submitted_at DESC
+      LIMIT 1
+    `);
+        const latestProgress = resolutionStmt.get(id);
+        if (latestProgress) {
+            let resolutionPhotos = [];
+            try {
+                if (latestProgress.photos) {
+                    resolutionPhotos = JSON.parse(latestProgress.photos);
+                }
+            }
+            catch (e) {
+                console.error('Error parsing resolution photos:', e);
+            }
+            responseReport.resolutionPhotos = resolutionPhotos;
+            responseReport.resolutionDetails = latestProgress.completion_details || null;
+        }
         // Mask coordinates for non-admin users
         if (!isAdmin && report.visibility === 'masked' && responseReport.location) {
             const { lat, lng, ...restLocation } = responseReport.location;

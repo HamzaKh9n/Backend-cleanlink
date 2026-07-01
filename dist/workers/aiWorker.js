@@ -17,14 +17,12 @@ const retryQuery = async (query, maxRetries = 3) => {
         catch (error) {
             if (i === maxRetries - 1)
                 throw error;
-            console.log(`Retrying database query (attempt ${i + 1})...`);
             await new Promise(resolve => setTimeout(resolve, 1000));
         }
     }
 };
 const processReportWithAI = async (reportId) => {
     try {
-        console.log(`Processing report ${reportId} with AI...`);
         if (!apiKey) {
             console.error('❌ Cannot process AI - OPENROUTER_API_KEY is missing from .env file');
             console.error('   Please add OPENROUTER_API_KEY=your_key_here to your .env file');
@@ -74,7 +72,6 @@ const processReportWithAI = async (reportId) => {
             location,
             category: report.category,
         };
-        console.log('🤖 Calling AI service...');
         const aiResult = await aiService.analyzeReport(reportData);
         // Only save AI analysis if it was successful
         if (!aiResult.success) {
@@ -82,7 +79,6 @@ const processReportWithAI = async (reportId) => {
             console.error('   Fix your OPENROUTER_API_KEY to get real AI analysis');
             return;
         }
-        console.log('✅ AI analysis result:', aiResult);
         // Update report with AI results using retry
         await retryQuery(() => {
             const stmt = sqlite_1.default.prepare(`
@@ -104,7 +100,6 @@ const processReportWithAI = async (reportId) => {
             };
             return Promise.resolve(stmt.run(JSON.stringify(aiScoreData), newStatus, new Date().toISOString(), reportId));
         });
-        console.log(`✅ AI processing complete for report ${reportId}`);
     }
     catch (error) {
         console.error(`❌ AI processing failed for report ${reportId}:`, error);

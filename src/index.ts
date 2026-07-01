@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
-import redis from './config/redis';
+import { getRedisHealth, getRedisClient, isRedisEnabled } from './config/redis';
 import { authMiddleware } from './middleware/auth';
 import { adminMiddleware } from './middleware/adminRoles';
 import { getRolePermissions } from './lib/permissions';
@@ -67,19 +67,18 @@ app.get('/health', async (req, res) => {
   try {
     // Test SQLite connection
     db.prepare('SELECT 1').get();
-    
-    // Test Redis connection
-    await redis.ping();
-    
-    res.json({ 
-      status: 'ok', 
+
+    const redisHealth = await getRedisHealth();
+
+    res.json({
+      status: 'ok',
       service: 'cleanlink-api',
       database: 'connected (SQLite)',
-      redis: 'connected'
+      redis: redisHealth.enabled ? (redisHealth.connected ? 'connected' : 'unavailable') : 'disabled'
     });
   } catch (error) {
-    res.status(503).json({ 
-      status: 'error', 
+    res.status(503).json({
+      status: 'error',
       service: 'cleanlink-api',
       error: 'Service unavailable'
     });
@@ -91,7 +90,7 @@ app.get('/sqlite-reports', (req, res) => {
   try {
     const stmt = db.prepare('SELECT id, title, upvotes, downvotes FROM reports LIMIT 10')
     const reports = stmt.all()
-    
+
     res.json({
       data: reports,
       count: reports.length,
@@ -137,11 +136,11 @@ app.get('/sqlite-reports/:id', (req, res) => {
     const { id } = req.params
     const stmt = db.prepare('SELECT * FROM reports WHERE id = ?')
     const report: any = stmt.get(id)
-    
+
     if (!report) {
       return res.status(404).json({ error: 'Report not found' })
     }
-    
+
     res.json(report)
   } catch (error: any) {
     res.status(500).json({ error: error.message })
@@ -150,7 +149,24 @@ app.get('/sqlite-reports/:id', (req, res) => {
 
 // Debug routes
 app.get('/debug/queue-status', async (req, res) => {
+  if (!isRedisEnabled()) {
+    return res.json({
+      queue_system: 'disabled',
+      pending_jobs: 0,
+      redis_connected: false
+    });
+  }
+
   try {
+    const redis = getRedisClient();
+    if (!redis) {
+      return res.json({
+        queue_system: 'disabled',
+        pending_jobs: 0,
+        redis_connected: false
+      });
+    }
+
     const queueLength = await redis.llen('ai_processing_queue');
     res.json({
       queue_system: 'active',
@@ -171,7 +187,7 @@ app.post('/debug/trigger-ai/:reportId', async (req, res) => {
   try {
     const { processReportWithAI } = await import('./workers/aiWorker');
     await processReportWithAI(req.params.reportId);
-    res.json({ 
+    res.json({
       message: 'AI processing triggered manually',
       report_id: req.params.reportId
     });
@@ -188,7 +204,7 @@ app.post('/debug/add-to-queue/:reportId', async (req, res) => {
   try {
     const { enqueueAIAnalysis } = await import('./utils/queue');
     await enqueueAIAnalysis(req.params.reportId);
-    res.json({ 
+    res.json({
       message: 'Report added to AI queue manually',
       report_id: req.params.reportId
     });

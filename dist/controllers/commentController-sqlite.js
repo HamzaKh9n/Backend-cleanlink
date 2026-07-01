@@ -57,11 +57,13 @@ const createComment = async (req, res) => {
         }
         // Create comment
         const commentId = (0, crypto_1.randomUUID)();
+        // Use UTC timestamp to avoid timezone issues
+        const now = new Date().toISOString();
         const insertStmt = sqlite_1.default.prepare(`
       INSERT INTO comments (id, report_id, author_id, text, parent_comment_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
-        insertStmt.run(commentId, reportId, req.userId, text.trim(), parent_comment_id || null);
+        insertStmt.run(commentId, reportId, req.userId, text.trim(), parent_comment_id || null, now, now);
         // Get created comment with author info
         const commentStmt = sqlite_1.default.prepare(`
       SELECT c.*, u.username, u.badges 
@@ -86,6 +88,9 @@ const createComment = async (req, res) => {
                 badges: comment.badges ? JSON.parse(comment.badges) : [],
             },
             parent_comment_id: comment.parent_comment_id,
+            upvotes: comment.upvotes || 0,
+            downvotes: comment.downvotes || 0,
+            user_vote: 0,
             created_at: comment.created_at,
             updated_at: comment.updated_at,
         });
@@ -103,6 +108,7 @@ const getComments = async (req, res) => {
     try {
         const { id: reportId } = req.params;
         const { limit = 20, include_replies = 'true' } = req.query;
+        const userId = req.userId || null; // Optional user ID for vote status
         // Check if report exists
         const reportStmt = sqlite_1.default.prepare('SELECT id FROM reports WHERE id = ?');
         const report = reportStmt.get(reportId);
@@ -121,8 +127,18 @@ const getComments = async (req, res) => {
       LIMIT ?
     `);
         const comments = commentsStmt.all(reportId, parseInt(limit));
+        // Prepare vote lookup statement if user is authenticated
+        const getUserVoteStmt = userId
+            ? sqlite_1.default.prepare('SELECT value FROM comment_votes WHERE comment_id = ? AND user_id = ?')
+            : null;
         // Format comments
         const formatComment = (comment) => {
+            // Get user's vote for this comment if authenticated
+            let userVote = 0;
+            if (userId && getUserVoteStmt) {
+                const voteResult = getUserVoteStmt.get(comment.id, userId);
+                userVote = voteResult?.value || 0;
+            }
             const formatted = {
                 id: comment.id,
                 text: comment.text,
@@ -132,6 +148,9 @@ const getComments = async (req, res) => {
                     badges: comment.badges ? JSON.parse(comment.badges) : [],
                 },
                 parent_comment_id: comment.parent_comment_id,
+                upvotes: comment.upvotes || 0,
+                downvotes: comment.downvotes || 0,
+                user_vote: userVote,
                 created_at: comment.created_at,
                 updated_at: comment.updated_at,
             };
@@ -200,6 +219,13 @@ const updateComment = async (req, res) => {
                 error: { code: 'NOT_FOUND', message: 'Comment not found' },
             });
         }
+        // Get user's vote for this comment if authenticated
+        let userVote = 0;
+        if (req.userId) {
+            const voteStmt = sqlite_1.default.prepare('SELECT value FROM comment_votes WHERE comment_id = ? AND user_id = ?');
+            const voteResult = voteStmt.get(id, req.userId);
+            userVote = voteResult?.value || 0;
+        }
         return res.status(200).json({
             id: updatedComment.id,
             text: updatedComment.text,
@@ -209,6 +235,9 @@ const updateComment = async (req, res) => {
                 badges: updatedComment.badges ? JSON.parse(updatedComment.badges) : [],
             },
             parent_comment_id: updatedComment.parent_comment_id,
+            upvotes: updatedComment.upvotes || 0,
+            downvotes: updatedComment.downvotes || 0,
+            user_vote: userVote,
             created_at: updatedComment.created_at,
             updated_at: updatedComment.updated_at,
         });

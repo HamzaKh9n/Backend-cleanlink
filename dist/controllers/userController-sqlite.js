@@ -6,17 +6,19 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.updateRegion = exports.getRegions = exports.getMyComments = exports.getPublicProfile = exports.updateMe = exports.getMe = void 0;
 const sqlite_1 = __importDefault(require("../config/sqlite"));
 const levelConfig_1 = require("../utils/levelConfig");
-const mapAdminRole = (role) => {
-    if (!role)
-        return 'user';
-    const normalized = role.toLowerCase();
-    if (['super_admin', 'superadmin', 'super-admin'].includes(normalized)) {
-        return 'super_admin';
+// Helper to safely parse region (handles both JSON strings and plain strings)
+const parseRegion = (regionStr) => {
+    if (!regionStr)
+        return null;
+    try {
+        // Try to parse as JSON first
+        const parsed = JSON.parse(regionStr);
+        return parsed;
     }
-    if (['field_admin', 'fieldadmin', 'admin', 'normal_admin', 'normal-admin'].includes(normalized)) {
-        return 'field_admin';
+    catch {
+        // If parsing fails, it's a plain string, return as-is
+        return regionStr;
     }
-    return 'user';
 };
 // GET /api/v1/users/me
 const getMe = async (req, res) => {
@@ -46,18 +48,30 @@ const getMe = async (req, res) => {
             });
         }
         // Parse JSON fields
-        const clientRole = mapAdminRole(user.admin_role);
+        const mapAdminRole = (role) => {
+            if (!role)
+                return 'user';
+            const normalized = role.toLowerCase();
+            if (['super_admin', 'superadmin', 'super-admin'].includes(normalized)) {
+                return 'super_admin';
+            }
+            if (['field_admin', 'fieldadmin', 'admin', 'normal_admin', 'normal-admin'].includes(normalized)) {
+                return 'field_admin';
+            }
+            return 'user';
+        };
+        const normalizedRole = mapAdminRole(user.admin_role);
         const userData = {
             ...user,
-            region: user.region ? JSON.parse(user.region) : null,
+            region: parseRegion(user.region),
             badges: user.badges ? JSON.parse(user.badges) : [],
             civicPoints: user.civic_points,
             civicLevel: user.civic_level,
             avatarUrl: user.avatar_url,
             trustScore: user.trust_score,
-            role: clientRole,
+            role: normalizedRole,
             adminRegion: user.admin_region || null,
-            permissions: clientRole === 'user' ? [] : ['admin:access'],
+            permissions: normalizedRole === 'user' ? [] : ['admin:access'],
         };
         // Calculate level progress
         const currentLevel = userData.civicLevel;
@@ -152,7 +166,7 @@ const updateMe = async (req, res) => {
         // Parse region if exists
         const responseData = {
             ...updated,
-            region: updated.region ? JSON.parse(updated.region) : null,
+            region: parseRegion(updated.region),
             civicPoints: updated.civic_points,
             avatarUrl: updated.avatar_url
         };
@@ -171,8 +185,18 @@ const getPublicProfile = async (req, res) => {
     try {
         const { id } = req.params;
         const userStmt = sqlite_1.default.prepare(`
-      SELECT id, username, badges, civic_points, civic_level, region
-      FROM users WHERE id = ?
+      SELECT 
+        id, 
+        username, 
+        badges, 
+        civic_points, 
+        civic_level, 
+        region,
+        bio,
+        avatar_url,
+        trust_score
+      FROM users 
+      WHERE id = ?
     `);
         const user = userStmt.get(id);
         if (!user) {
@@ -187,7 +211,10 @@ const getPublicProfile = async (req, res) => {
             badges: user.badges ? JSON.parse(user.badges) : [],
             civicPoints: user.civic_points,
             civicLevel: user.civic_level,
-            region: user.region ? JSON.parse(user.region) : null,
+            region: parseRegion(user.region),
+            bio: user.bio || null,
+            avatarUrl: user.avatar_url || null,
+            trustScore: user.trust_score ?? null,
         };
         return res.status(200).json(publicProfile);
     }
@@ -296,7 +323,7 @@ const updateRegion = async (req, res) => {
         const updated = userStmt.get(req.userId);
         const responseData = {
             ...updated,
-            region: updated.region ? JSON.parse(updated.region) : null
+            region: parseRegion(updated.region)
         };
         return res.status(200).json(responseData);
     }

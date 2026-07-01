@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteReward = exports.updateReward = exports.createReward = exports.redeemReward = exports.getRewards = void 0;
+exports.deleteReward = exports.updateReward = exports.createReward = exports.redeemReward = exports.getAllRewards = exports.getRewards = void 0;
 const sqlite_1 = __importDefault(require("../config/sqlite"));
 const crypto_1 = require("crypto");
 const notificationService_1 = require("../services/notificationService");
@@ -41,6 +41,35 @@ const getRewards = async (req, res) => {
     }
 };
 exports.getRewards = getRewards;
+// GET /api/v1/rewards/admin/all - Admin only (all rewards including unavailable)
+const getAllRewards = async (req, res) => {
+    try {
+        const rewardsStmt = sqlite_1.default.prepare(`
+      SELECT * FROM rewards 
+      ORDER BY created_at DESC, required_points ASC
+    `);
+        const rewards = rewardsStmt.all();
+        // Parse JSON fields
+        const formattedRewards = rewards.map((reward) => ({
+            ...reward,
+            metadata: reward.metadata ? JSON.parse(reward.metadata) : {},
+            requiredPoints: reward.required_points,
+            maxPerUser: reward.max_per_user,
+            availableFrom: reward.available_from,
+            availableUntil: reward.available_until
+        }));
+        return res.status(200).json({
+            data: formattedRewards,
+        });
+    }
+    catch (error) {
+        console.error('Get all rewards error:', error);
+        res.status(500).json({
+            error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch rewards' },
+        });
+    }
+};
+exports.getAllRewards = getAllRewards;
 // POST /api/v1/rewards/:id/redeem - User
 const redeemReward = async (req, res) => {
     try {

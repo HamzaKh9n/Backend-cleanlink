@@ -1,6 +1,15 @@
-import redis from '../config/redis';
+import { getRedisClient, isRedisEnabled } from '../config/redis';
 
 export const enqueueAIAnalysis = async (reportId: string) => {
+  if (!isRedisEnabled()) {
+    return;
+  }
+
+  const redis = getRedisClient();
+  if (!redis) {
+    return;
+  }
+
   try {
     await redis.lpush('ai_processing_queue', reportId);
   } catch (error) {
@@ -9,6 +18,15 @@ export const enqueueAIAnalysis = async (reportId: string) => {
 };
 
 export const processAIQueue = async () => {
+  if (!isRedisEnabled()) {
+    return;
+  }
+
+  const redis = getRedisClient();
+  if (!redis) {
+    return;
+  }
+
   try {
     const reportId = await redis.rpop('ai_processing_queue');
     if (reportId) {
@@ -20,5 +38,7 @@ export const processAIQueue = async () => {
   }
 };
 
-// Start queue processor
-setInterval(processAIQueue, 10000);
+// Start queue processor only when Redis is enabled.
+if (isRedisEnabled()) {
+  setInterval(processAIQueue, 10000);
+}

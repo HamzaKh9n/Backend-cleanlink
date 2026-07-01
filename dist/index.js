@@ -40,7 +40,7 @@ const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
 const dotenv_1 = __importDefault(require("dotenv"));
-const redis_1 = __importDefault(require("./config/redis"));
+const redis_1 = require("./config/redis");
 const auth_1 = require("./middleware/auth");
 const adminRoles_1 = require("./middleware/adminRoles");
 const permissions_1 = require("./lib/permissions");
@@ -98,13 +98,12 @@ app.get('/health', async (req, res) => {
     try {
         // Test SQLite connection
         sqlite_1.default.prepare('SELECT 1').get();
-        // Test Redis connection
-        await redis_1.default.ping();
+        const redisHealth = await (0, redis_1.getRedisHealth)();
         res.json({
             status: 'ok',
             service: 'cleanlink-api',
             database: 'connected (SQLite)',
-            redis: 'connected'
+            redis: redisHealth.enabled ? (redisHealth.connected ? 'connected' : 'unavailable') : 'disabled'
         });
     }
     catch (error) {
@@ -172,8 +171,23 @@ app.get('/sqlite-reports/:id', (req, res) => {
 });
 // Debug routes
 app.get('/debug/queue-status', async (req, res) => {
+    if (!(0, redis_1.isRedisEnabled)()) {
+        return res.json({
+            queue_system: 'disabled',
+            pending_jobs: 0,
+            redis_connected: false
+        });
+    }
     try {
-        const queueLength = await redis_1.default.llen('ai_processing_queue');
+        const redis = (0, redis_1.getRedisClient)();
+        if (!redis) {
+            return res.json({
+                queue_system: 'disabled',
+                pending_jobs: 0,
+                redis_connected: false
+            });
+        }
+        const queueLength = await redis.llen('ai_processing_queue');
         res.json({
             queue_system: 'active',
             pending_jobs: queueLength,
@@ -224,5 +238,5 @@ app.post('/debug/add-to-queue/:reportId', async (req, res) => {
 });
 // Start server
 app.listen(PORT, () => {
-    console.log(`🚀 CleanLink API (SQLite) running on port ${PORT}`);
+    // Server started
 });

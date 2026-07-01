@@ -25,7 +25,6 @@ const getMapReports = async (req, res) => {
         // Basic bounds filtering
         if (bounds) {
             const [southWestLat, southWestLng, northEastLat, northEastLng] = bounds.split(',').map(parseFloat);
-            console.log(`Map bounds: ${southWestLat},${southWestLng} to ${northEastLat},${northEastLng}`);
         }
         const sql = `
       SELECT 
